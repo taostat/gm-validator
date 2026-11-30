@@ -13,7 +13,15 @@ from typing import Any
 
 import pytest
 
-from gm_validator.subtensor_connect import connect_subtensor, run_with_timeout
+from gm_validator.subtensor_connect import (
+    RedactingFormatter,
+    connect_subtensor,
+    redact_endpoint,
+    redact_urls,
+    run_with_timeout,
+)
+
+KEYED = "wss://rpc.example.test/ws?apikey=not-a-real-key"
 
 
 class _FakeSubtensor:
@@ -168,3 +176,45 @@ def test_persistent_hang_exhausts_attempts_with_timeouterror() -> None:
         release.set()
 
     assert len(attempts) == 8
+
+
+def test_redact_endpoint_keeps_only_scheme_host_port_path() -> None:
+    assert redact_endpoint(KEYED) == "wss://rpc.example.test/ws"
+    assert redact_endpoint("wss://u:p@rpc.example.test:443?k=v#f") == "wss://rpc.example.test:443"
+    assert redact_endpoint("finney") == "finney"
+    assert redact_endpoint(None) == "<default>"
+    assert redact_endpoint("") == "<default>"
+
+
+def test_redact_urls_rewrites_embedded_urls() -> None:
+    assert redact_urls(f"closed ({KEYED}).") == "closed (wss://rpc.example.test/ws)."
+
+
+def test_redacting_formatter_covers_args_and_tracebacks() -> None:
+    import logging
+    import sys
+
+    try:
+        raise ConnectionError(f"handshake to {KEYED} failed")
+    except ConnectionError:
+        exc_info = sys.exc_info()
+    record = logging.LogRecord("t", logging.ERROR, "", 0, "endpoint=%s", (KEYED,), exc_info)
+    line = RedactingFormatter("%(message)s").format(record)
+    assert "not-a-real-key" not in line
+    assert line.startswith("endpoint=wss://rpc.example.test/ws")
+
+
+def test_connect_retry_warning_redacts_endpoint(caplog: pytest.LogCaptureFixture) -> None:
+    calls = 0
+
+    def factory(endpoint: str | None) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ConnectionError("transient")
+        return _FakeSubtensor(endpoint)
+
+    with caplog.at_level("WARNING"):
+        connect_subtensor(KEYED, factory=factory, sleep=lambda _s: None)
+    assert "not-a-real-key" not in caplog.text
+    assert "endpoint=wss://rpc.example.test/ws" in caplog.text
