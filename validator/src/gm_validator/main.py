@@ -22,6 +22,7 @@ from gm_validator.bittensor_adapter import (
 from gm_validator.config import ValidatorConfig
 from gm_validator.metrics import record_loop_error
 from gm_validator.s3_mirror import S3Mirror
+from gm_validator.subtensor_connect import RedactingFormatter
 from gm_validator.validator import Validator
 
 
@@ -249,6 +250,9 @@ def _configure_logging() -> None:
         level=logging.INFO,
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
     )
+    # BITTENSOR_ENDPOINT can carry an API key in its query string.
+    for handler in logging.root.handlers:
+        handler.setFormatter(RedactingFormatter("%(asctime)s %(name)s %(levelname)s %(message)s"))
     import bittensor as _  # noqa: F401
 
     for name in list(logging.root.manager.loggerDict):

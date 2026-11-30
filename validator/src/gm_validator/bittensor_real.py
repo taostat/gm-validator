@@ -99,6 +99,8 @@ from gm_validator.bittensor_adapter import ValidatorWeightStatus
 from gm_validator.subtensor_connect import (
     DEFAULT_CONNECT_TIMEOUT_SECS,
     DEFAULT_RPC_TIMEOUT_SECS,
+    redact_endpoint,
+    redact_urls,
     run_with_timeout,
 )
 
@@ -302,7 +304,8 @@ class RealSubmitter:
             self._subtensor = self._open_subtensor()
         except Exception as exc:
             raise WeightSubmissionError(
-                f"failed to connect to subtensor (endpoint={endpoint}): {exc}"
+                f"failed to connect to subtensor (endpoint={redact_endpoint(endpoint)}): "
+                f"{redact_urls(str(exc))}"
             ) from exc
         # Cache the weight-set rate limit once at startup — it's a subnet
         # hyperparameter that rarely changes, and reading it per tick would
@@ -315,7 +318,7 @@ class RealSubmitter:
             "weights_rate_limit=%d (in-memory keypair)",
             netuid,
             hotkey_ss58,
-            endpoint or "<default>",
+            redact_endpoint(endpoint),
             self._weights_rate_limit,
         )
 

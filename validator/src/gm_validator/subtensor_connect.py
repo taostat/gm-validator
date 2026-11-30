@@ -31,12 +31,61 @@ chain RPCs with it so a hung socket raises instead of freezing the loop.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 LOGGER = logging.getLogger(__name__)
+
+_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s<>'\"`]+")
+_TRAILING_URL_PUNCTUATION = frozenset(".,;:!?)]}")
+
+
+def redact_endpoint(endpoint: str | None) -> str:
+    """Return *endpoint* without userinfo, query or fragment.
+
+    An RPC endpoint can carry its API key as ``?apikey=``, so only scheme,
+    host, port and path may reach a log line or an exception message. A
+    bittensor network name (``finney``) passes through unchanged.
+    """
+    if not endpoint:
+        return "<default>"
+    if "://" not in endpoint:
+        return endpoint
+    try:
+        parsed = urlsplit(endpoint)
+        _ = parsed.port
+    except ValueError:
+        return "<invalid-url>"
+    if not parsed.hostname:
+        return "<invalid-url>"
+    netloc = parsed.netloc.rsplit("@", 1)[-1]
+    return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
+
+
+def redact_urls(text: str) -> str:
+    """Apply :func:`redact_endpoint` to every URL embedded in *text*."""
+
+    def replace(match: re.Match[str]) -> str:
+        candidate = match.group(0)
+        suffix = ""
+        while candidate and candidate[-1] in _TRAILING_URL_PUNCTUATION:
+            suffix = candidate[-1] + suffix
+            candidate = candidate[:-1]
+        return redact_endpoint(candidate) + suffix
+
+    return _URL_RE.sub(replace, text)
+
+
+class RedactingFormatter(logging.Formatter):
+    """A formatter whose output, tracebacks included, carries no URL secrets."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return redact_urls(super().format(record))
+
 
 # Default wall-clock budget for one connect attempt when no explicit
 # timeout is passed; production callers thread ValidatorConfig's value
@@ -137,7 +186,7 @@ def connect_subtensor(
 
     backoff = _INITIAL_BACKOFF_SECS
     last_exc: Exception | None = None
-    label = f"subtensor connect (endpoint={endpoint or '<default>'})"
+    label = f"subtensor connect (endpoint={redact_endpoint(endpoint)})"
     for attempt in range(1, _MAX_ATTEMPTS + 1):
         try:
             return run_with_timeout(label, lambda: factory(endpoint), connect_timeout)
@@ -149,7 +198,7 @@ def connect_subtensor(
                 "subtensor connect attempt %d/%d failed (endpoint=%s): %s; retrying in %.1fs",
                 attempt,
                 _MAX_ATTEMPTS,
-                endpoint or "<default>",
+                redact_endpoint(endpoint),
                 exc,
                 backoff,
             )
